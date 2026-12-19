@@ -201,6 +201,44 @@ select.dec.d-Révoquer{border-color:#fca5a5;background:#fef2f2}
   .brand-sub{display:none}
   .scroll{padding:12px}
 }
+#checks{margin-top:14px}
+.check-filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.check-filters button{border:1px solid var(--border);background:white;cursor:pointer;border-radius:20px;padding:5px 11px;font-size:12px}
+.check-filters button[aria-pressed=true]{color:white;background:var(--primary);border-color:var(--primary)}
+.check-list{max-height:245px;overflow:auto}
+.check-row{display:grid;grid-template-columns:1fr 1.4fr 1fr 2fr auto;align-items:center;width:100%;gap:12px;padding:10px 8px;text-align:left;background:white;border:0;border-top:1px solid var(--border);font-size:13px;overflow-wrap:anywhere;cursor:pointer}
+.check-row:hover{background:var(--surface-2)}
+.check-row small{display:block;color:var(--muted)}
+.check-row strong{color:var(--primary)}
+.reason-exit,.reason-overdue{color:#b42318}
+.reason-never,.reason-owner,.reason-auth{color:#92400e}
+.pdf-notice{margin:12px 0 0;padding:10px 12px;border-radius:8px;font-size:13px;background:var(--primary-50)}
+.pdf-notice.warning{background:#fff3dd;color:#854409}
+@media(max-width:760px){
+  header.app{padding:8px;gap:7px}
+  .actions{margin:0;gap:4px}
+  .actions [data-action=help]{position:absolute;right:9px;top:11px}
+  .actions .btn{font-size:12px;padding:6px 5px}
+  .actions .btn.icon{width:26px}
+  .actions .menu-list{position:fixed;left:8px;right:8px;top:118px}
+  .filters select{max-width:49%;min-width:0;flex:1 1 45%;font-size:13px}
+  .brand-title{padding-right:25px;font-size:13px}
+  .filters{gap:4px}
+  .filters input[type=search]{flex-basis:100%;max-width:none}
+  .filters .switch{font-size:12px}
+  .empty{padding:4px}
+  .empty-box{padding:18px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+  .dash{grid-template-columns:minmax(0,1fr)}
+  .kpi{padding:10px}
+  .kpi .v{font-size:22px}
+  .check-row{grid-template-columns:1fr 1fr;gap:5px;font-size:12px}
+  .check-row b,.check-row span:last-of-type{grid-column:1/-1}
+  .check-row strong{display:none}
+  nav.tabs{flex-shrink:0}
+  .modal{padding:8px}
+  .modal-body{padding:12px}
+}
 </style>
 </head>
 <body>
@@ -234,7 +272,7 @@ select.dec.d-Révoquer{border-color:#fca5a5;background:#fef2f2}
       <button class="btn" data-menu>Exporter ▾</button>
       <div class="menu-list">
         <button data-action="export-json">JSON — sauvegarde complète<small>Ctrl + S</small></button>
-        <button data-action="export-pdf">PDF d'audit ISO 27001…</button>
+        <button data-action="export-pdf">PDF d'audit ISO 27001…<small>Synthèse, rapport détaillé ou archive</small></button>
         <button data-action="export-csv">CSV — inventaire des accès</button>
         <button data-action="export-drawio">Draw.io</button>
         <button data-action="export-svg">SVG — cartographie</button>
@@ -305,7 +343,7 @@ select.dec.d-Révoquer{border-color:#fca5a5;background:#fef2f2}
    ========================================================================= */
 
 const STORAGE_KEY = 'cartographie-acces-iso27001-v3';
-const APP_VERSION = '3.0';
+const APP_VERSION = '3.1';
 
 const SEV = {
   critique: { label: 'Critique', color: '#dc2626', rank: 4 },
@@ -683,9 +721,64 @@ function hbars(rows) {
 function findingLi(f) {
   return `<li data-action="finding" data-fid="${f.id}"><span class="dot" style="background:${SEV[f.sev].color};margin-top:6px"></span><div><div class="t">${esc(f.title)}</div><div class="d">${esc(f.detail)} · ${esc(f.controls.join(', '))}</div></div></li>`;
 }
+/* Suivi calculé à la demande. Aucun changement dans le JSON ou les constats. */
+const CHECKS = {
+  exit: ['Départ ou retrait', 'Vérifier le retrait sur le système et consigner la preuve.'],
+  overdue: ['Revue en retard', 'Faire statuer le réviseur sur le maintien des droits.'],
+  never: ['Jamais revu', 'Organiser la première revue avec le responsable.'],
+  owner: ['Sans titulaire', 'Identifier le titulaire ou le responsable du compte technique.'],
+  auth: ['Authentification à vérifier', 'Vérifier la méthode forte ou documenter une exception.'],
+  soon: ['Échéance proche', 'Planifier la revue avant la date indiquée.']
+};
+function pendingChecks() {
+  const checks = [];
+  for (const s of data.servers) for (const a of s.accounts) {
+    if (isGroup(a) || !isActiveAccount(a)) continue;
+    const add = (key, i, date) => checks.push({ key, s, a, i, date });
+    if (isPriv(a) && !isStrong(a)) add('auth');
+    if (!a.identities.length) add('owner');
+    for (const i of a.identities) {
+      if (!i.name.trim()) add('owner', i);
+      if (['parti', 'à révoquer'].includes(norm(i.status))) add('exit', i, i.endDate);
+      if (norm(i.status) !== 'actif') continue;
+      const r = reviewState(i, a);
+      if (r.key !== 'ok') add(r.key, i, r.next);
+    }
+  }
+  const order = Object.keys(CHECKS);
+  return checks.sort((x, y) => order.indexOf(x.key) - order.indexOf(y.key)
+    || (x.date || '').localeCompare(y.date || '') || x.s.name.localeCompare(y.s.name, 'fr'));
+}
+function renderChecks() {
+  const list = pendingChecks(), counts = countBy(list, x => x.key);
+  const target = $('#checks');
+  target.innerHTML = `<div class="toolbar"><h2>Vérifications à faire</h2><span class="muted small">Toutes les entités · hors constats d’audit</span>
+    <span class="grow"></span><button class="btn" data-action="tab" data-tab-target="reviews">Revues d’accès</button>
+    <button class="btn primary" data-action="export-pdf">Rapport PDF</button></div>
+    ${list.length ? `<div class="check-filters"><button data-filter="" aria-pressed="true">Tout (${list.length})</button>
+    ${Object.entries(CHECKS).filter(([k]) => counts[k]).map(([k, [title]]) =>
+      `<button data-filter="${k}" aria-pressed="false">${title} (${counts[k]})</button>`).join('')}</div>
+    <div class="check-list"></div>` : '<span class="muted">Aucune vérification en attente.</span>'}`;
+  if (!list.length) return;
+  const show = key => {
+    target.querySelectorAll('[data-filter]').forEach(b => b.setAttribute('aria-pressed', b.dataset.filter === key));
+    const rows = key ? list.filter(x => x.key === key) : list;
+    target.querySelector('.check-list').innerHTML = rows.map(x => {
+      const {s, a, i, key, date} = x;
+      const ref = refKey({sid: s.id, aid: a.id, iid: i?.id});
+      return `<button class="check-row" data-action="goto" data-ref="${esc(ref)}">
+        <b class="reason-${key}">${CHECKS[key][0]}</b><span>${esc(s.name)} · ${esc(a.name)}<small>${esc([s.entity, s.owner].filter(Boolean).join(' · '))}</small></span>
+        <span>${esc(i?.name || a.typeAccount || 'Compte')}<small>${esc([key==='exit' && i.status,key==='auth' && (a.authMethod || 'Méthode inconnue'),date && fmtDate(date)].filter(Boolean).join(' · '))}</small></span>
+        <span>${CHECKS[key][1]}</span><strong>Ouvrir ›</strong></button>`;
+    }).join('');
+  };
+  target.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => show(b.dataset.filter));
+  show('');
+}
+
 function renderDashboard() {
   const el = $('#tab-dashboard');
-  if (!data.servers.length) { el.innerHTML = `<div class="empty" style="position:static;min-height:70vh">${emptyBox('Aucune donnée', "Commencez par ajouter un serveur, importer un export JSON existant ou charger un jeu d'exemple.")}</div>`; return; }
+  if (!data.servers.length) { el.innerHTML = `<div class="empty" style="position:static;min-height:100%">${emptyBox('Préparer une revue des accès', "Importez une cartographie JSON ou ajoutez un premier actif. Le jeu d’exemple permet de tester les vérifications et les rapports PDF.")}</div>`; return; }
   const st = computeStats(), sc = countBy(A.findings, f => f.sev);
   const idTotal = st.rs.ok + st.rs.soon + st.rs.overdue + st.rs.never;
   const stack = idTotal ? Object.keys(REVIEW).map(k => `<div title="${REVIEW[k].label} : ${st.rs[k]}" style="width:${st.rs[k] / idTotal * 100}%;background:${REVIEW[k].color}"></div>`).join('') : '';
@@ -695,11 +788,12 @@ function renderDashboard() {
   <div class="grid kpis">
     ${kpi('Actifs', st.servers, `${data.servers.filter(x => !isSaas(x)).length} serveur(s) · ${data.servers.filter(isSaas).length} SaaS · ${st.entityCount} entité(s)`)}
     ${kpi('Comptes', st.accounts, `${st.priv} privilégié(s) actif(s)`)}
-    ${kpi('Personnes', st.persons, `${st.lines} accès attribués`)}
-    ${kpi('Score de conformité', pct(st.score), 'accès sans constat moyen ou plus', toneFor(st.score))}
+    ${kpi('Personnes', st.persons, `${st.lines} lignes d’accès`)}
+    ${kpi('Score interne', pct(st.score), 'accès avec titulaire sans constat moyen ou plus', toneFor(st.score))}
     ${kpi('Couverture des revues', pct(st.coverage), `${st.rs.overdue} en retard · ${st.rs.never} jamais revu(s)`, toneFor(st.coverage))}
-    ${kpi('Auth. forte (privilégiés)', pct(st.strongPct), `${st.priv - st.privStrong} compte(s) sans MFA / certificat`, toneFor(st.strongPct))}
+    ${kpi('Auth. forte (privilégiés)', pct(st.strongPct), `${st.priv - st.privStrong} compte(s) sans méthode forte`, toneFor(st.strongPct))}
   </div>
+  <div class="card" id="checks"></div>
   <div class="grid dash">
     <div class="card"><h3>Constats par sévérité<small>${A.findings.length} au total</small></h3>
       ${hbars(Object.keys(SEV).map(k => ({ label: SEV[k].label, value: sc[k] || 0, color: SEV[k].color })))}
@@ -716,9 +810,10 @@ function renderDashboard() {
       ${authRows.length ? hbars(authRows) : '<div class="muted">Aucun compte privilégié actif.</div>'}
       <div class="note">Vert : méthode considérée comme forte (paramétrable). Un SSO n'est fort que si le fournisseur d'identité impose le MFA.</div></div>
     <div class="card"><h3>Par entité</h3>
-      <table class="mini"><tr><th>Entité</th><th>Serveurs</th><th>Comptes</th><th>Constats</th></tr>
+      <table class="mini"><tr><th>Entité</th><th>Actifs</th><th>Comptes</th><th>Constats</th></tr>
       ${Object.entries(st.entities).map(([e, v]) => `<tr><td>${esc(e)}</td><td>${v.servers}</td><td>${v.accounts}</td><td>${v.findings}</td></tr>`).join('')}</table></div>
   </div>`;
+  renderChecks();
 }
 
 /* ---------------- Cartographie (SVG) ---------------- */
@@ -945,7 +1040,7 @@ const INV_COLS = [
 ];
 function renderInventory() {
   const el = $('#tab-inventory');
-  if (!data.servers.length) { el.innerHTML = `<div class="empty" style="position:static;min-height:70vh">${emptyBox('Inventaire vide', 'Aucun accès à afficher.')}</div>`; return; }
+  if (!data.servers.length) { el.innerHTML = `<div class="empty" style="position:static;min-height:100%">${emptyBox('Inventaire vide', 'Aucun accès à afficher.')}</div>`; return; }
   const rows = inventoryRows(), col = INV_COLS.find(c => c.k === ui.sort.key) || INV_COLS[1];
   const sv = col.sv || col.v;
   rows.sort((x, y) => { const a = sv(x), b = sv(y); return (typeof a === 'number' && typeof b === 'number' ? a - b : String(a ?? '').localeCompare(String(b ?? ''), 'fr')) * ui.sort.dir; });
@@ -1516,7 +1611,7 @@ function openHelp() {
     <li><b>Justifier</b> chaque attribution : justification, approbateur, référence de demande.</li>
     <li><b>Consigner les constats</b> relevés (onglet Constats) et les clôturer une fois traités.</li>
     <li><b>Revoir</b> périodiquement via une campagne (onglet Revues d'accès), puis signer le PV PDF.</li>
-    <li><b>Archiver</b> : export JSON + PDF d'audit (le PDF embarque une sauvegarde Base64 restaurable via Importer).</li></ol>
+    <li><b>Archiver</b> : conservez l’export JSON. Le modèle « Archive » du PDF ajoute une copie intégrale non chiffrée, restaurable via Importer. Le rapport détaillé et la synthèse l’excluent par défaut.</li></ol>
     <h4>Constats</h4>
     <p>Les constats sont uniquement ceux que vous saisissez : « + Constat manuel » (onglet Constats) ou « + Constat » (panneau de détails), ainsi que les comptes cochés « Non justifié ». Les dates de revue s'affichent comme indicateurs (à jour, échéance proche, en retard, jamais revu) sans générer de constat.</p>
     <p class="note">La norme n'impose pas de fréquence de revue : une revue semestrielle des accès privilégiés et annuelle des autres est une pratique courante, à aligner sur votre politique de contrôle d'accès (réglable dans ⚙ Paramètres).</p>
@@ -1616,181 +1711,354 @@ function exportSVG() {
 
 /* ---------------- PDF ---------------- */
 function P(s) {
-  return String(s ?? '').replace(/[\u2018\u2019\u2032]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014\u2212]/g, '-').replace(/\u2026/g, '...')
+  return String(s ?? '').normalize('NFC').replace(/[\u2018\u2019\u2032]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014\u2212]/g, '-').replace(/\u2026/g, '...')
     .replace(/[\u00A0\u202F\u2009]/g, ' ').replace(/[\u203A\u2192]/g, '>').replace(/\u2265/g, '>=').replace(/\u2264/g, '<=').replace(/\u0153/g, 'oe').replace(/\u0152/g, 'OE').replace(/\u20AC/g, 'EUR')
-    .replace(/[^\x00-\xFF]/g, '');
+    .replace(/[^\x00-\xFF]/gu, ch => '[U+' + ch.codePointAt(0).toString(16).toUpperCase() + ']');
 }
 async function sha256(str) {
   try { const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str)); return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join(''); }
   catch { return 'indisponible (contexte non sécurisé)'; }
 }
+const INK = '#152e49', TEAL = '#006f69', MUTED = '#496078', PALE = '#edf3f7', RED = '#aa2830', GOLD = '#935400';
+const SEV_INK = { critique: RED, elevee: '#b8450c', moyenne: GOLD, faible: '#245ea3' };
+const REVIEW_INK = { ok: TEAL, soon: GOLD, overdue: RED, never: '#6942a5' };
+const linesOf = (...parts) => parts.filter(Boolean).join('\n') || '-';
+const pdfCell = (value, color) => ({ content: P(value), styles: { fontStyle: 'bold', textColor: color } });
+
 function pdfBase(title, classification) {
-  if (!window.jspdf || !window.jspdf.jsPDF) throw new Error("La librairie jsPDF n'est pas chargée (accès à cdnjs.cloudflare.com requis).");
-  const doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-  if (typeof doc.autoTable !== 'function') throw new Error("Le module jsPDF-AutoTable n'est pas chargé.");
+  if (!window.jspdf?.jsPDF) throw new Error("jsPDF indisponible. Vérifiez l'accès à cdnjs.cloudflare.com.");
+  const doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+  if (!doc.autoTable) throw new Error("Le module jsPDF-AutoTable n'est pas chargé.");
+  doc.setProperties({title: P(title), subject: 'ISO/IEC 27001:2022'});
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
-  doc.setFillColor(79, 70, 229); doc.rect(0, 0, W, 22, 'F');
-  doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text(P(title), 14, 14);
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(P('ISO/IEC 27001:2022 - ' + classification), W - 14, 14, { align: 'right' });
-  doc.setTextColor(22, 32, 51);
-  const ctx = { doc, W, H, y: 32 };
-  ctx.newPageIf = need => { if (ctx.y > H - need) { doc.addPage(); ctx.y = 18; } };
-  ctx.section = t => { ctx.newPageIf(35); doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(79, 70, 229); doc.text(P(t), 14, ctx.y); doc.setTextColor(22, 32, 51); ctx.y += 4; };
-  ctx.table = opts => {
-    doc.autoTable(Object.assign({ startY: ctx.y, margin: { left: 14, right: 14, top: 16, bottom: 14 },
-      styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.8, overflow: 'linebreak', textColor: [22, 32, 51], lineColor: [226, 231, 239], lineWidth: 0.1 },
-      headStyles: { fillColor: [238, 242, 255], textColor: [67, 56, 202], fontStyle: 'bold' }, alternateRowStyles: { fillColor: [248, 250, 252] } }, opts));
-    ctx.y = doc.lastAutoTable.finalY + 8;
+  const ctx = { doc, W, H, y: 33 };
+  const page = () => doc.internal.getCurrentPageInfo().pageNumber;
+  const headings = new Map(), sections = [];
+  let section = '';
+  const pen = (size, bold, color) => doc.setFont('helvetica', bold ? 'bold' : 'normal').setFontSize(size).setTextColor(color);
+  const write = (value, x, y, size = 9, bold = false, color = INK, align = 'left') =>
+    pen(size, bold, color).text(P(value), x, y, {align});
+  const rect = (x,y,w,h,color) => doc.setFillColor(color).rect(x,y,w,h,'F');
+  ctx.next = () => { doc.addPage(); ctx.y = 23; };
+  const room = h => { if (ctx.y + h > H - 16) ctx.next(); };
+  const titleLines = pen(18,true,INK).splitTextToSize(P(title), W - 30);
+  rect(0,0,W,28,INK);
+  rect(0,28,W,1.3,TEAL);
+  write('ISO/IEC 27001:2022    /    GESTION DES ACCÈS',14,9,8.5,true,'#a5e5db');
+  write(classification,W-14,9,8.5,true,'#ffffff','right');
+  write(titleLines[0],14,21,18,true,'#ffffff');
+  ctx.text = (t, size = 9, color = MUTED, bold = false) => {
+    const lines = pen(size,bold,color).splitTextToSize(P(t), W-29);
+    for (const l of lines) {
+      room(size * .46);
+      write(l,14,ctx.y + size * .32,size,bold,color);
+      ctx.y += size * .46;
+    }
+    ctx.y += 3;
   };
-  ctx.text = (t, size = 9) => {
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(size);
-    doc.splitTextToSize(P(t), W - 28).forEach(l => { ctx.newPageIf(16); doc.text(l, 14, ctx.y); ctx.y += size * 0.45; });
-    ctx.y += 4;
+  if (titleLines.length > 1) ctx.text(titleLines.slice(1).join('\n'),14,INK,true);
+  ctx.section = (label, need = 36) => {
+    room(need);
+    section = label;
+    sections.push({label, pageNumber:page(), y:ctx.y});
+    rect(14,ctx.y,1.1,5,TEAL);
+    write(label,18,ctx.y + 4.3,13,true);
+    ctx.y += 8;
+  };
+  ctx.table = (head, body, widths, options = {}) => {
+    if (!body.length) return ctx.text('Aucun élément à afficher.');
+    const columnStyles = {};
+    widths.forEach((w,i) => { if (w) columnStyles[i] = {cellWidth:w}; });
+    const first = page();
+    doc.autoTable({ head: head ? [head.map(P)] : undefined, body, columnStyles, startY:ctx.y,
+      margin:{left:14,right:14,top:21,bottom:17}, theme:'plain', rowPageBreak:'avoid', showHead:'everyPage',
+      styles:{font:'helvetica',fontSize:9,cellPadding:2.1,overflow:'linebreak',valign:'middle',textColor:INK},
+      headStyles:{fillColor:INK,textColor:'#ffffff',fontStyle:'bold',fontSize:8.6},
+      alternateRowStyles:{fillColor:'#f2f6f9'}, ...options });
+    ctx.y = doc.lastAutoTable.finalY + 7;
+    // Keep the most recent section name on continuation pages.
+    for (let p = first + 1; p <= page(); p++) headings.set(p, section + ' (suite)');
+  };
+  ctx.info = rows => ctx.table(null, rows.map(row => row.map((v,k) => k%2 ? P(v || '-') : pdfCell(v,TEAL))),
+    [37,95,36,0],{styles:{fontSize:9.5,cellPadding:1.6,textColor:INK,overflow:'linebreak'}});
+  ctx.metrics = items => {
+    room(28);
+    const w = (W-28 - (items.length-1)*4)/items.length;
+    items.forEach(([label,value,detail,color],i) => {
+      const x = 14+i*(w+4);
+      rect(x,ctx.y,w,22,PALE);
+      write(label,x+3,ctx.y+5,8,true,MUTED);
+      write(value,x+3,ctx.y+13,17,true,color || INK);
+      write(detail,x+3,ctx.y+19,8.5,false,MUTED);
+    });
+    ctx.y += 28;
+  };
+  ctx.charts = (left,right) => {
+    room(44);
+    [left,right].forEach(([title,rows],j) => {
+      const x = 14+j*138;
+      const total = rows.reduce((v,r) => v+r[1],0);
+      write(title,x,ctx.y+4,11,true);
+      write(total+' au total',x+130,ctx.y+4,9,false,MUTED,'right');
+      rows.forEach(([name,count,color],i) => {
+        const y = ctx.y + 11 + i * 7;
+        write(name,x,y,9);
+        rect(x+41,y-2.5,75,2.4,PALE);
+        if (count) rect(x+41,y-2.5,75*count/total,2.4,color);
+        write(count,x+130,y,9,true,color,'right');
+      });
+    });
+    ctx.y += 39;
   };
   ctx.signatures = boxes => {
-    ctx.newPageIf(62); ctx.section('Validation et signatures'); ctx.y += 2;
-    const bw = (W - 28 - (boxes.length - 1) * 6) / boxes.length;
-    boxes.forEach((b, k) => {
-      const x = 14 + k * (bw + 6);
-      doc.setDrawColor(160, 170, 190); doc.setLineWidth(0.3); doc.roundedRect(x, ctx.y, bw, 42, 2, 2);
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text(P(b[0]), x + 3, ctx.y + 6);
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(95, 107, 127); doc.text(P(b[1]), x + 3, ctx.y + 11); doc.setTextColor(22, 32, 51);
-      doc.text('Nom :', x + 3, ctx.y + 20); doc.text('Date :', x + 3, ctx.y + 27); doc.text('Signature :', x + 3, ctx.y + 34);
+    ctx.section('Validation et signatures',52);
+    const w = (W-38)/3;
+    boxes.forEach(([role,detail],k) => {
+      const x = 14+k*(w+5);
+      doc.setDrawColor('#b7c8d6').setLineWidth(.25).rect(x,ctx.y,w,40);
+      rect(x,ctx.y,w,9,PALE);
+      write(role,x+3,ctx.y+6,10,true);
+      write(detail,x+3,ctx.y+14,8.5,false,MUTED);
+      write('Nom et date',x+3,ctx.y+22,9);
+      write('Signature',x+3,ctx.y+30,9);
     });
-    ctx.y += 50;
+    ctx.y += 46;
   };
-  ctx.footer = (skip = () => false) => {
-    const n = doc.internal.getNumberOfPages(), gen = `Généré le ${fmtDate(todayISO())} à ${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
-    for (let p = 1; p <= n; p++) {
-      if (skip(p)) continue;
-      doc.setPage(p); doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(120, 130, 150);
-      doc.text(P(`${classification} - Page ${p}/${n}`), 14, H - 6); doc.text(P(gen), W - 14, H - 6, { align: 'right' });
+  ctx.finish = () => {
+    const n = page(), generated = fmtDateTime(new Date().toISOString());
+    if (ctx.nav && n > 1) {
+      doc.setPage(1);
+      const links = [['Vérifications','Vérifications'],['Constats','Constats'],['Inventaire','Inventaire'],['Dernière campagne','Campagne'],['Journal','Journal'],['Validation','Signatures']];
+      let x = 14;
+      for (const [prefix,name] of links) {
+        const target = sections.find(s => s.label.startsWith(prefix));
+        if (!target) continue;
+        const caption = name + '   p. ' + target.pageNumber;
+        write(caption,x,189,9,true,TEAL);
+        const width = doc.getTextWidth(P(caption));
+        doc.link(x,185,width,5,{pageNumber:target.pageNumber,top:target.y-4});
+        x += width + 10;
+      }
+    }
+    for (let p=1;p<=n;p++) {
+      doc.setPage(p);
+      if (p>1) {
+        write(headings.get(p) || trunc(title,74),14,11,10,true,TEAL);
+        write('ISO/IEC 27001:2022',W-14,11,9,true,MUTED,'right');
+        rect(14,14,W-28,.35,PALE);
+      }
+      rect(14,H-13,W-28,.35,'#c4d2de');
+      write(classification,14,H-7,8,true,MUTED);
+      write('Édité le '+generated,W/2,H-7,8,false,MUTED,'center');
+      write('Page '+p+' / '+n,W-14,H-7,8,true,INK,'right');
     }
   };
-  ctx.sevCell = col => d => { if (d.section === 'body' && d.column.index === col) { const k = Object.keys(SEV).find(x => SEV[x].label === d.cell.raw); if (k) { d.cell.styles.textColor = hexRgb(SEV[k].color); d.cell.styles.fontStyle = 'bold'; } } };
   return ctx;
 }
-function campaignTable(ctx, c) {
-  ctx.table({ head: [['Serveur', 'Compte', 'Priv.', 'Titulaire', 'Rôle / justification', 'Dernière revue', 'Constats au lancement', 'Décision', 'Commentaire']],
-    body: c.items.map(it => [it.server, it.account, it.privileged ? 'Oui' : 'Non', it.identity, [it.role, it.justification].filter(Boolean).join(' / '), fmtDate(it.lastReview), it.issues || '-', it.decision || 'Non décidé', it.comment].map(P)),
-    columnStyles: { 6: { cellWidth: 52 }, 7: { fontStyle: 'bold' } } });
+
+function reportSummary(ctx, st, checks) {
+  const sc = countBy(A.findings, f => f.sev), r = st.rs;
+  const reviewed = r.ok+r.soon, total = reviewed+r.overdue+r.never;
+  ctx.metrics([
+    ['COUVERTURE DES REVUES',pct(st.coverage),reviewed+' / '+total+' accès actifs',TEAL],
+    ['REVUES À RÉGULARISER',r.overdue+r.never,r.overdue+' en retard, '+r.never+' jamais revus',r.overdue+r.never ? RED : TEAL],
+    ['AUTHENTIFICATION FORTE',pct(st.strongPct),st.privStrong+' / '+st.priv+' comptes privilégiés actifs',st.privStrong<st.priv ? GOLD : TEAL],
+    ['CONSTATS PRIORITAIRES',(sc.critique||0)+(sc.elevee||0),'Sévérité critique ou élevée',sc.critique||sc.elevee ? RED : TEAL]
+  ]);
+  ctx.charts(["État des revues",Object.keys(REVIEW).map(k=>[REVIEW[k].label,r[k],REVIEW_INK[k]])],
+    ['Constats par sévérité',Object.keys(SEV).map(k=>[SEV[k].label,sc[k]||0,SEV_INK[k]])]);
+  const counts = countBy(checks, x => x.key);
+  ctx.section('Points de vigilance',46);
+  ctx.table(['Vérification','Nombre','Suite à donner'],[
+    ['Départs ou retraits en attente',counts.exit||0,CHECKS.exit[1]],
+    ['Titulaires à identifier sur les comptes actifs',counts.owner||0,CHECKS.owner[1]],
+    ['Comptes privilégiés sans méthode forte déclarée',st.priv-st.privStrong,CHECKS.auth[1]]
+  ].map(row => row.map(P)),[89,24,0],{styles:{fontSize:9,cellPadding:1.6,textColor:INK}});
+  ctx.text(`Les revues portent sur les titulaires actifs de comptes actifs. Périodicité de ${S().reviewPeriodPrivileged} mois pour les privilèges et ${S().reviewPeriodStandard} mois pour les autres accès. Alerte à ${S().dueSoonDays} jours.
+Score interne (${pct(st.score)}) sur ${st.lines} lignes de comptes actifs. Une ligne compte si elle a un titulaire et aucun constat moyen ou supérieur lié au compte ou au titulaire.`,8.5);
 }
+function reportChecks(ctx, rows) {
+  ctx.section('Vérifications à effectuer ('+rows.length+')');
+  ctx.text("Un compte peut nécessiter plusieurs vérifications. Ces indications ne créent aucun constat d'audit.");
+  ctx.table(['Vérification','Actif / responsable','Compte / titulaire','Date cible ou fin','Action proposée'],rows.map(({key,s,a,i,date}) => [
+    pdfCell(CHECKS[key][0],['exit','overdue'].includes(key) ? RED : GOLD),
+    P(linesOf(s.name,[s.entity,s.owner].filter(Boolean).join(' · '))), P(linesOf(a.name,i?.name,key==='auth' && (a.authMethod || 'Méthode inconnue'),key==='exit' && i.status)),
+    P(fmtDate(date)), P(CHECKS[key][1])
+  ]),[42,61,52,30,0],{styles:{fontSize:8.8,cellPadding:1.55,overflow:'linebreak',valign:'middle',textColor:INK}});
+}
+function reportFindings(ctx) {
+  ctx.section('Constats d’audit ('+A.findings.length+')',44);
+  if (!A.findings.length) return ctx.text('Aucun constat enregistré.');
+  const cc = new Map();
+  const rows = A.findings.map(f => {
+    for (const c of new Set(f.controls)) cc.set(c,(cc.get(c)||0)+1);
+    return [pdfCell(SEV[f.sev].label,SEV_INK[f.sev]),P(f.controls.join(', ')),pdfCell(linesOf(f.title,f.manual && 'Saisie manuelle'),INK),P(f.detail),P(f.reco)];
+  });
+  ctx.table(['Sévérité','Contrôles','Constat','Périmètre et détail','Recommandation'],rows,[24,27,51,78,0]);
+  ctx.section('Répartition par contrôle',80);
+  ctx.text('Un même constat peut concerner plusieurs contrôles.');
+  ctx.table(['Contrôle','Intitulé','Constats'],Array.from(new Set([...Object.keys(CONTROLS),...cc.keys()]), c =>
+    [P(c),P(CONTROLS[c]?.[0] || 'Non renseigné'),String(cc.get(c)||0)]),[36,0,30]);
+}
+function reportInventory(ctx) {
+  const rows = [];
+  for (const s of data.servers) {
+    const asset = linesOf((isSaas(s) ? 'SaaS · ' : '') + (s.name || 'Sans nom'),s.entity,s.criticality);
+    if (!s.accounts.length) rows.push([P(asset),'Aucun compte','-','-','-','-','-','-']);
+    for (const a of s.accounts) {
+      const group = isGroup(a);
+      const account = linesOf(a.name || 'Sans nom',a.rights,...groupsOf(s,a).map(g => 'Groupe · '+g.name));
+      const type = linesOf(group ? 'Groupe' : a.typeAccount,isPriv(a) ? 'Privilégié' : 'Standard',
+        !group && (a.authMethod || 'Méthode inconnue'), !isActiveAccount(a) && 'Désactivé',a.unjustified && 'NON JUSTIFIÉ');
+      for (const i of a.identities.length ? a.identities : [null]) {
+        const review = i && reviewState(i,a);
+        const holder = group ? a.members.length+' membre(s)' : linesOf(i?.name || 'Sans titulaire',i && norm(i.status)!=='actif' && i.status,i?.endDate && 'Fin '+fmtDate(i.endDate));
+        const count = A.acc(s.id,a.id).length+(i ? A.id(s.id,a.id,i.id).length : 0);
+        const tracked = i && isActiveAccount(a) && norm(i.status)==='actif';
+        rows.push([P(asset),pdfCell(account,INK),P(type),P(holder),P(linesOf(i?.role,i?.justification)),P(linesOf(i?.approvedBy,i?.ticket)),
+          review ? pdfCell(linesOf(tracked ? review.label : 'Hors suivi', i.lastReview && 'Le '+fmtDate(i.lastReview), review.next && 'Éch. '+fmtDate(review.next)),tracked ? REVIEW_INK[review.key] : MUTED) : '-',
+          count ? pdfCell(count,RED) : '0']);
+      }
+    }
+  }
+  ctx.section('Inventaire des accès');
+  ctx.text("Chaque compte apparaît avec ses titulaires et ses groupes. La colonne Revue indique la dernière date puis la prochaine échéance. Les constats du compte sont repris pour chaque titulaire.");
+  ctx.table(['Actif / entité / criticité','Compte / droits / groupes','Type / authentification','Titulaire','Rôle / justification','Approbation / ticket','Revue','Constats'], rows,
+    [36,44,35,34,0,31,32,17],{styles:{fontSize:8.6,cellPadding:1.7,textColor:INK,overflow:'linebreak',valign:'middle'}});
+}
+function campaignTable(ctx,c) {
+  const k = campaignCounts(c);
+  ctx.info([['Campagne',c.name,'Réviseur',c.reviewer],['Périmètre',c.scopeLabel,'Échéance',fmtDate(c.dueDate)],
+    ['Création',fmtDate(c.createdAt),'Statut',c.status==='closed' ? 'Clôturée le '+fmtDate(c.closedAt) : 'En cours · PV provisoire']]);
+  ctx.metrics([['À DÉCIDER',k.pending,'Sur '+k.total+' accès',GOLD],['MAINTENIR',k.keep,'Décisions de maintien',TEAL],
+    ['MODIFIER',k.modify,'Droits à adapter',GOLD],['RÉVOQUER',k.revoke,'Retraits à vérifier',RED]]);
+  ctx.section('Décisions par accès');
+  ctx.table(['Actif / entité','Compte / droits','Titulaire / rôle','Justification','Dernière revue','Constats au lancement','Décision','Commentaire'],
+    c.items.map(it => [P(linesOf(it.server,it.entity)),P(linesOf(it.account,it.privileged?'Privilégié':'Standard',it.auth)),P(linesOf(it.identity,it.role)),
+      P(it.justification||'-'),P(fmtDate(it.lastReview)),P(it.issues||'-'),pdfCell(linesOf(it.decision||'À décider',it.decidedAt && fmtDate(it.decidedAt)),
+        it.decision==='Révoquer'?RED:it.decision==='Maintenir'?TEAL:GOLD),P(it.comment||'-')]),[34,37,35,35,25,37,27,0]);
+  ctx.text("Les décisions sont consignées dans la cartographie. Vérifier l'exécution des modifications et des retraits sur les systèmes concernés et conserver les justificatifs.");
+}
+const PDF_MODELS = {
+  brief: ['Synthèse', ['incStats']],
+  audit: ['Rapport détaillé', ['incStats','incChecks','incFindings','incInventory','incCampaign','incSignature','incMeta']],
+  archive: ['Archive avec sauvegarde', ['incStats','incChecks','incFindings','incInventory','incCampaign','incJournal','incSignature','incMeta','incBackup']]
+};
 function openPdfDialog() {
   if (!data.servers.length) return toast('Aucune donnée à exporter');
   const t = todayISO();
-  openForm({ title: "PDF d'audit ISO 27001", submitLabel: 'Générer le PDF', wide: true,
-    fields: [
-      { key: 'title', label: 'Titre du document', full: true },
-      { key: 'organization', label: 'Organisation' }, { key: 'auditor', label: 'Auditeur / responsable' },
-      { key: 'dateFrom', label: 'Période du', type: 'date' }, { key: 'dateTo', label: 'au', type: 'date' },
-      { key: 'classification', label: 'Classification', type: 'select', options: ['CONFIDENTIEL', 'RESTREINT', 'INTERNE', 'PUBLIC'] }, { type: 'section', key: '_x', label: 'Contenu' },
-      { key: 'incStats', label: 'Synthèse et indicateurs', type: 'checkbox' }, { key: 'incFindings', label: 'Constats', type: 'checkbox' },
-      { key: 'incInventory', label: 'Inventaire détaillé des accès', type: 'checkbox' }, { key: 'incCampaign', label: 'Dernière campagne de revue', type: 'checkbox' },
-      { key: 'incJournal', label: 'Journal des modifications (100 dernières)', type: 'checkbox' }, { key: 'incSignature', label: 'Section de signatures', type: 'checkbox' },
-      { key: 'incMeta', label: 'Métadonnées (empreinte SHA-256)', type: 'checkbox' }, { key: 'incBackup', label: 'Annexe : sauvegarde Base64 des données', type: 'checkbox' },
-      { key: 'comments', label: 'Observations et recommandations', type: 'textarea', full: true, rows: 4 }
+  const options = {
+    incStats: 'Synthèse et indicateurs', incChecks: 'Vérifications à effectuer', incFindings: 'Constats et contrôles ISO',
+    incInventory: 'Inventaire détaillé', incCampaign: 'Campagne de revue la plus récente', incJournal: 'Journal des 100 dernières modifications',
+    incSignature: 'Signatures', incMeta: 'Empreinte SHA-256 du JSON', incBackup: 'Joindre la sauvegarde intégrale en Base64'
+  };
+  if (!data.reviews.length) delete options.incCampaign;
+  openForm({title:"Rapport d’audit des accès", submitLabel:'Générer le PDF',wide:true,
+    fields:[
+      { key:'model',label:'Modèle de rapport',type:'select',options:[...Object.entries(PDF_MODELS).map(([k,[v]])=>[k,v]),['custom','Personnalisé']] },
+      { key:'classification',label:'Classification',type:'select',options:['CONFIDENTIEL','RESTREINT','INTERNE','PUBLIC'] },
+      { key:'title',label:'Titre du document',full:true },
+      { key:'organization',label:'Organisation' }, { key:'auditor',label:'Auditeur ou responsable' },
+      { key:'dateFrom',label:'Début de la période',type:'date' },{ key:'dateTo',label:'Fin de la période',type:'date' },
+      { type:'section',label:'Contenu du PDF · toutes les entités' },
+      ...Object.entries(options).map(([key,label])=>({key,label,type:'checkbox',full:key==='incBackup'})),
+      { key:'comments',label:'Observations et recommandations',type:'textarea',full:true,rows:3 }
     ],
-    values: { title: 'Cartographie des comptes à privilèges', organization: data.meta.organization, dateFrom: addMonths(t, -6), dateTo: t, classification: data.meta.classification || 'CONFIDENTIEL',
-      incStats: true, incFindings: true, incInventory: true, incCampaign: data.reviews.length > 0, incJournal: false, incSignature: true, incMeta: true, incBackup: true },
+    values:{model:'audit', title:'Revue des accès et des privilèges', organization:data.meta.organization,dateFrom:addMonths(t,-6),dateTo:t,
+      classification:data.meta.classification || 'CONFIDENTIEL'},
+    extra:'<p class="pdf-notice" id="pdfNotice" role="status"></p>',
     onSubmit: v => {
-      if (v.organization && v.organization !== data.meta.organization) { data.meta.organization = v.organization; save(); }
+      if (v.dateFrom && v.dateTo && v.dateFrom>v.dateTo) { $('#fld_dateTo').focus(); toast('La fin doit suivre le début de la période.'); return false; }
+      if (v.organization && v.organization !== data.meta.organization) { data.meta.organization=v.organization; save(); renderAll(); }
       toast('Génération du PDF…');
-      generateAuditPDF(v).catch(err => { console.error(err); alert('Erreur lors de la génération du PDF :\n' + err.message); });
-    } });
+      generateAuditPDF(v).catch(err => {console.error(err); alert('Erreur lors de la génération du PDF :\n'+err.message);});
+    }
+  });
+  const model = $('#fld_model'), notice = $('#pdfNotice');
+  const explain = () => {
+    const backup = $('#fld_incBackup').checked;
+    notice.classList.toggle('warning',backup);
+    notice.textContent = 'Le rapport décrit la cartographie actuelle, indépendamment des dates et des filtres à l’écran. ' +
+      (backup ? 'Attention, l’annexe contient tout le JSON en clair, y compris les sections masquées. Réservez ce PDF à l’archivage interne.' : 'La sauvegarde JSON reste séparée.');
+  };
+  const apply = () => {
+    const preset = PDF_MODELS[model.value];
+    if (preset) for (const key of Object.keys(options)) $('#fld_'+key).checked = preset[1].includes(key);
+    explain();
+  };
+  model.onchange = apply;
+  for (const key of Object.keys(options)) $('#fld_'+key).onchange = () => { model.value='custom'; explain(); };
+  apply();
+}
+
+function backupPages(ctx,json) {
+  // No running headers or footers inside the payload: all pages can be copied at once.
+  const {doc,W,H} = ctx, b64 = utf8ToB64(json);
+  ctx.next();
+  doc.setFont('helvetica','bold').setFontSize(12).setTextColor(INK).text('ANNEXE - SAUVEGARDE DES DONNÉES (BASE64)',14,14);
+  doc.setFont('helvetica','normal').setFontSize(9).text(P("Données non chiffrées. Dans Importer > Coller une sauvegarde Base64, collez uniquement le bloc entre les deux repères."),14,21);
+  doc.text('--- DÉBUT BASE64 ---',14,28);
+  doc.setFont('courier','normal').setFontSize(6);
+  const width = Math.floor((W-29)/doc.getTextWidth('A')/4)*4;
+  let y=33;
+  for(let offset=0;offset<b64.length;offset+=width) {
+    if (y>H-14) {ctx.next();y=12;}
+    doc.text(b64.slice(offset,offset+width),14,y);
+    y+=2.8;
+  }
+  doc.setFont('helvetica','bold').setFontSize(8).text(P(`--- FIN BASE64 (${b64.length} caractères) ---`),14,y+3);
 }
 async function generateAuditPDF(o) {
-  const ctx = pdfBase(o.title || 'Cartographie des comptes à privilèges', o.classification), { doc } = ctx;
-  const st = computeStats(), sc = countBy(A.findings, f => f.sev);
-  ctx.table({ theme: 'plain', startY: 30, styles: { fontSize: 9, cellPadding: 1.2 }, columnStyles: { 0: { fontStyle: 'bold', cellWidth: 55 } },
-    body: [['Organisation', o.organization || '-'], ['Auditeur / responsable', o.auditor || '-'], ["Période d'audit", `${fmtDate(o.dateFrom)} au ${fmtDate(o.dateTo)}`],
-      ['Date de génération', fmtDate(todayISO())], ['Périmètre', `${st.servers} serveur(s), ${st.accounts} compte(s), ${st.persons} personne(s), ${st.lines} accès`],
-      ['Référentiel', 'ISO/IEC 27001:2022 - Annexe A : A.5.15 à A.5.18, A.8.2, A.8.5']].map(r => r.map(P)) });
-  if (o.incStats) {
-    ctx.section('Synthèse');
-    ctx.table({ head: [['Indicateur', 'Valeur', 'Commentaire']], columnStyles: { 0: { cellWidth: 75, fontStyle: 'bold' }, 1: { cellWidth: 30 } },
-      body: [['Score de conformité', pct(st.score), 'Part des accès sans constat de sévérité moyenne ou plus'],
-        ['Couverture des revues', pct(st.coverage), `${st.rs.ok} à jour, ${st.rs.soon} à échéance proche, ${st.rs.overdue} en retard, ${st.rs.never} jamais revus`],
-        ['Authentification forte des accès privilégiés', pct(st.strongPct), `${st.privStrong} / ${st.priv} comptes privilégiés actifs`],
-        ['Constats', String(A.findings.length), Object.keys(SEV).map(k => `${SEV[k].label} : ${sc[k] || 0}`).join(' - ')],
-        ['Périodicité de revue', `${S().reviewPeriodPrivileged} / ${S().reviewPeriodStandard} mois`, 'Accès privilégiés / autres accès']].map(r => r.map(P)) });
+  const ctx = pdfBase(o.title || 'Revue des accès et des privilèges',o.classification);
+  const st = computeStats(), saas = data.servers.filter(isSaas).length;
+  const json = JSON.stringify(data,null,2).replace(/\r\n?/g,'\n');
+  ctx.info([['Organisation',o.organization,'Auditeur',o.auditor],['Période',fmtDate(o.dateFrom)+' au '+fmtDate(o.dateTo),'État au',fmtDate(todayISO())],
+    ['Actifs',`${st.servers-saas} serveur(s) et ${saas} SaaS`,'Inventaire',`${st.accounts} comptes et groupes, ${st.persons} personnes`]]);
+  const checks = o.incStats || o.incChecks ? pendingChecks() : [];
+  if (o.incStats) reportSummary(ctx,st,checks);
+  if (o.incStats && (o.incChecks || o.incFindings || o.incInventory)) {
+    ctx.nav = ctx.y < 184 && ctx.doc.internal.getNumberOfPages() === 1;
+    ctx.next();
   }
-  if (o.incFindings) {
-    ctx.section(`Constats (${A.findings.length})`);
-    ctx.table({ head: [['Sévérité', 'Contrôles', 'Constat', 'Détail', 'Recommandation']], didParseCell: ctx.sevCell(0),
-      columnStyles: { 0: { cellWidth: 20 }, 1: { cellWidth: 26 }, 2: { cellWidth: 52, fontStyle: 'bold' } },
-      body: A.findings.length ? A.findings.map(f => [SEV[f.sev].label, f.controls.join(', '), f.title + (f.manual ? ' (manuel)' : ''), f.detail, f.reco].map(P)) : [['-', '-', 'Aucun constat', '', '']] });
-    const cc = {}; A.findings.forEach(f => f.controls.forEach(c => { cc[c] = (cc[c] || 0) + 1; }));
-    ctx.section('Constats par contrôle');
-    ctx.table({ head: [['Contrôle', 'Intitulé', 'Constats']], columnStyles: { 0: { cellWidth: 25, fontStyle: 'bold' }, 2: { cellWidth: 25 } },
-      body: Object.entries(CONTROLS).map(([c, [t]]) => [c, t, String(cc[c] || 0)].map(P)) });
-  }
+  if (o.incChecks) reportChecks(ctx,checks);
+  if (o.incFindings) reportFindings(ctx);
   if (o.incInventory) {
-    ctx.section('Inventaire détaillé des accès');
-    const body = [];
-    data.servers.forEach(s => s.accounts.filter(a => !isGroupMember(s, a)).forEach(a => rowIdentities(s, a).forEach(i => {
-      const st2 = i ? reviewState(i, a) : null, f = i ? [...A.acc(s.id, a.id), ...A.id(s.id, a.id, i.id)] : A.acc(s.id, a.id);
-      body.push([`${isSaas(s) ? '[SaaS] ' : ''}${s.name}${s.entity ? '\n' + s.entity : ''}${s.criticality ? '\nCrit. ' + s.criticality : ''}`, `${a.name}${a.rights ? '\n' + a.rights : ''}`, `${isGroup(a) ? 'Groupe' : (a.typeAccount || '-')}${isPriv(a) ? '\nPrivilégié' : ''}${isActiveAccount(a) ? '' : '\nDésactivé'}`,
-        `${a.authMethod || '-'}${a.unjustified ? '\nNON JUSTIFIÉ' : ''}`, i ? `${i.name}${norm(i.status) !== 'actif' ? '\n(' + i.status + ')' : ''}` : 'AUCUN TITULAIRE',
-        i ? [i.role, i.justification].filter(Boolean).join('\n') || '-' : '', i ? [i.approvedBy, i.ticket].filter(Boolean).join('\n') || '-' : '',
-        i ? fmtDate(i.lastReview) : '', i ? `${fmtDate(st2.next)}\n${st2.label}` : '', String(f.length)].map(P));
-    })));
-    ctx.table({ head: [['Serveur', 'Compte', 'Type', 'Authentification', 'Titulaire', 'Rôle / justification', 'Approbation', 'Dernière revue', 'Prochaine revue', 'Constats']], body,
-      columnStyles: { 9: { cellWidth: 16, halign: 'center' } } });
+    if (ctx.y>90) ctx.next();
+    reportInventory(ctx);
   }
   if (o.incCampaign && data.reviews.length) {
-    const c = data.reviews.find(x => x.status === 'closed') || data.reviews[0], k = campaignCounts(c);
-    ctx.section(`Dernière campagne de revue : ${c.name}`);
-    ctx.text(`Réviseur : ${c.reviewer} - Créée le ${fmtDate(c.createdAt)} - ${c.status === 'closed' ? 'Clôturée le ' + fmtDate(c.closedAt) : 'EN COURS'} - Périmètre : ${c.scopeLabel || '-'}\nDécisions : ${k.keep} maintenu(s), ${k.modify} modifié(s), ${k.revoke} révoqué(s), ${k.pending} non décidé(s) sur ${k.total}.`);
-    campaignTable(ctx, c);
+    if (ctx.y>75) ctx.next();
+    ctx.section('Dernière campagne de revue');
+    campaignTable(ctx,data.reviews[0]);
   }
-  if (o.comments) { ctx.section('Observations et recommandations'); ctx.text(o.comments); }
+  if (o.comments) { ctx.section('Observations et recommandations',22); ctx.text(o.comments,10,INK); }
   if (o.incJournal && data.journal.length) {
     ctx.section('Journal des modifications');
-    ctx.table({ head: [['Date', 'Action', 'Détail']], columnStyles: { 0: { cellWidth: 32 }, 1: { cellWidth: 50 } }, body: data.journal.slice(0, 100).map(j => [fmtDateTime(j.at), j.action, j.detail].map(P)) });
+    ctx.table(['Date','Action','Détail'],data.journal.slice(0,100).map(j=>[fmtDateTime(j.at),j.action,j.detail].map(P)),[37,62,0]);
   }
-  if (o.incSignature) ctx.signatures([['AUDITEUR', "Responsable de l'audit"], ['RSSI', 'Responsable de la sécurité des SI'], ['DIRECTION', 'Validation de la direction']]);
-  const json = JSON.stringify(data, null, 2).replace(/\r\n?/g, '\n');
+  if (o.incSignature) ctx.signatures([['AUDITEUR',"Responsable de l’audit"],['RSSI','Sécurité des systèmes d’information'],['DIRECTION','Validation de la direction']]);
   if (o.incMeta) {
-    ctx.section('Métadonnées techniques');
-    ctx.text(`Généré par : Cartographie ISO 27001 v${APP_VERSION}\nEmpreinte SHA-256 des données (JSON) : ${await sha256(json)}\nÉléments : ${st.servers} serveurs, ${st.accounts} comptes, ${st.lines} accès, ${A.findings.length} constats.`, 8);
+    ctx.section('Traçabilité',20);
+    ctx.text(`Cartographie v${APP_VERSION}   /   SHA-256 du JSON au moment du rapport   /   ${await sha256(json)}`,8.5);
   }
-  let b64Start = Infinity, b64End = -1;
-  if (o.incBackup) {
-    doc.addPage(); b64Start = doc.internal.getNumberOfPages();
-    let y = 16;
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.text('ANNEXE - SAUVEGARDE DES DONNÉES (BASE64)', 14, y); y += 6;
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(7);
-    doc.text(P("Restauration : Importer > Coller une sauvegarde Base64, en copiant uniquement le bloc ci-dessous. Alternative : JSON.parse(decodeURIComponent(escape(atob(\"BASE64\"))))"), 14, y); y += 6;
-    const b64 = utf8ToB64(json), lines = doc.splitTextToSize(b64, ctx.W - 28);
-    doc.setFont('courier', 'normal'); doc.setFontSize(4.5);
-    lines.forEach(l => { if (y > ctx.H - 6) { doc.addPage(); y = 12; } doc.text(l, 14, y); y += 2.2; });
-    if (y > ctx.H - 10) { doc.addPage(); y = 12; }
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(6); doc.text(`--- FIN BASE64 (${lines.length} lignes, ${b64.length} caractères) ---`, 14, y + 4);
-    b64End = doc.internal.getNumberOfPages();
-  }
-  ctx.footer(p => p >= b64Start && p <= b64End);
-  const org = (o.organization || 'organisation').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '-');
-  doc.save(`audit-iso27001-${org}-${todayISO()}.pdf`);
-  log('PDF d\'audit généré', o.title || ''); save();
-  toast('PDF d\'audit généré');
+  ctx.finish();
+  if (o.incBackup) backupPages(ctx,json);
+  const org = (o.organization || 'organisation').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'-');
+  ctx.doc.save(`audit-iso27001-${org}-${todayISO()}.pdf`);
+  log("PDF d'audit généré",o.title || ''); save();
+  toast("PDF d'audit généré");
 }
 function campaignPDF(id) {
-  const c = findCampaign(id); if (!c) return;
+  const c=findCampaign(id); if(!c) return;
   try {
-    const ctx = pdfBase(`PV de revue des accès - ${c.name}`, data.meta.classification || 'CONFIDENTIEL'), k = campaignCounts(c);
-    ctx.table({ theme: 'plain', startY: 30, styles: { fontSize: 9, cellPadding: 1.2 }, columnStyles: { 0: { fontStyle: 'bold', cellWidth: 55 } },
-      body: [['Organisation', data.meta.organization || '-'], ['Campagne', c.name], ['Réviseur', c.reviewer], ['Périmètre', c.scopeLabel || '-'], ['Création', fmtDate(c.createdAt)],
-        ['Échéance', fmtDate(c.dueDate)], ['Statut', c.status === 'closed' ? 'Clôturée le ' + fmtDate(c.closedAt) : 'EN COURS (PV provisoire)'],
-        ['Décisions', `${k.keep} maintenu(s), ${k.modify} modifié(s), ${k.revoke} révoqué(s), ${k.pending} non décidé(s) - ${k.total} accès`],
-        ['Référentiel', "ISO/IEC 27001:2022 - A.5.18 Droits d'accès, A.8.2 Droits d'accès privilégiés"]].map(r => r.map(P)) });
-    ctx.section('Décisions par accès');
-    campaignTable(ctx, c);
-    ctx.text("Le réviseur atteste avoir examiné chacun des accès ci-dessus. Les accès « Révoquer » doivent être supprimés sur les systèmes concernés ; leur retrait effectif est tracé dans le journal de la cartographie.", 8.5);
-    ctx.signatures([['RÉVISEUR', c.reviewer || "Propriétaire de l'actif"], ['RSSI', 'Responsable de la sécurité des SI'], ['DIRECTION', 'Validation de la direction']]);
-    ctx.footer();
+    const ctx = pdfBase('Procès-verbal de revue des accès',data.meta.classification || 'CONFIDENTIEL');
+    ctx.text((data.meta.organization || 'Organisation non renseignée')+'    /    A.5.18 Droits d’accès   ·   A.8.2 Droits d’accès privilégiés',10,INK,true);
+    campaignTable(ctx,c);
+    ctx.signatures([['RÉVISEUR','Responsable de la revue'],['RSSI','Sécurité des systèmes d’information'],['DIRECTION','Validation de la direction']]);
+    ctx.finish();
     ctx.doc.save(`pv-revue-acces-${todayISO()}.pdf`);
     toast('PV généré');
-  } catch (err) { console.error(err); alert('Erreur lors de la génération du PDF :\n' + err.message); }
+  } catch(err) {console.error(err);alert('Erreur lors de la génération du PDF :\n'+err.message);}
 }
 
 /* ---------------- Jeu d'exemple ---------------- */
@@ -1947,7 +2215,7 @@ data = normalize(load() || {});
 setSaveState(data.servers.length ? 'Données restaurées depuis la sauvegarde locale' : '');
 A = analyze();
 renderEntityFilter();
-setTab(data.servers.length ? 'dashboard' : 'map');
+setTab('dashboard');
 </script>
 </body>
 </html>
